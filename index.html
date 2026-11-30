@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zebra রিমোট প্রিন্ট</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,"Noto Sans Bengali",sans-serif;background:#eef1f5;color:#1d2433}
+  header{background:#1f3a5f;color:#fff;padding:14px 16px}
+  header h1{margin:0;font-size:19px}
+  header p{margin:4px 0 0;font-size:12px;opacity:.85}
+  main{max-width:640px;margin:0 auto;padding:12px}
+  .card{background:#fff;border-radius:12px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+  .card h2{margin:0 0 10px;font-size:16px;color:#1f3a5f}
+  label{display:block;font-size:13px;margin:8px 0 4px;color:#4a5568}
+  input,select{width:100%;padding:10px;font-size:16px;border:1px solid #cbd2dc;border-radius:8px;background:#fff}
+  .row{display:flex;gap:8px}.row>*{flex:1}
+  .sizes{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+  .sizes button{padding:12px 4px;font-size:14px;border:2px solid #cbd2dc;background:#fff;border-radius:8px;font-weight:600}
+  .sizes button.on{border-color:#1f3a5f;background:#1f3a5f;color:#fff}
+  table{width:100%;border-collapse:collapse} td{padding:3px} td input{padding:8px;font-size:15px}
+  .btn{display:block;width:100%;padding:14px;font-size:17px;font-weight:700;border:0;border-radius:10px;margin-top:8px;cursor:pointer}
+  .primary{background:#16a34a;color:#fff}.secondary{background:#e2e8f0;color:#1d2433}
+  .small{padding:8px 12px;font-size:14px;width:auto;display:inline-block}
+  .chk{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:14px}.chk input{width:auto}
+  #preview{width:100%;border:1px dashed #94a3b8;background:#fff}
+  .status{font-size:14px;padding:10px;border-radius:8px;background:#eef2ff;margin-top:8px;white-space:pre-line}
+  .pill{display:inline-block;padding:6px 12px;border-radius:20px;font-weight:700;font-size:14px}
+  .ok{background:#dcfce7;color:#166534}.bad{background:#fee2e2;color:#991b1b}.wait{background:#fef9c3;color:#854d0e}
+  .hint{font-size:12px;color:#64748b;margin-top:4px}
+  #qr{display:flex;justify-content:center;margin:10px 0}
+  details summary{cursor:pointer;font-weight:700;color:#1f3a5f}
+  /* office */
+  .big{font-size:22px;text-align:center;padding:26px 10px}
+  .go{background:#16a34a;color:#fff;font-size:24px;padding:26px;border-radius:16px}
+  #log{font-size:13px;max-height:260px;overflow:auto;background:#f8fafc;border-radius:8px;padding:8px}
+  footer{text-align:center;font-size:11px;color:#94a3b8;padding:10px}
+</style>
+</head>
+<body>
+<header>
+  <h1>🖨️ Zebra রিমোট প্রিন্ট</h1>
+  <p id="sub">বাসা থেকে প্রিন্ট — অফিসের ফোন মাধ্যম হিসেবে কাজ করবে</p>
+</header>
+<main id="app"></main>
+<footer>Developer: M.M. Shofikul Islam Shanto</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const P = new URLSearchParams(location.search);
+const RELAY = 'https://ntfy.sh/';
+const LS = 'zebraRemote_v2';
+let S = {}; try{ S = JSON.parse(localStorage.getItem(LS)||'{}'); }catch(e){}
+const saveS = () => { try{ localStorage.setItem(LS, JSON.stringify(S)); }catch(e){} };
+const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const now = () => new Date().toLocaleTimeString('bn-BD');
+
+async function publish(topic, text, asFile){
+  const r = await fetch(RELAY + topic + (asFile ? '?filename=job.json' : ''), {method:'PUT', body:text});
+  if(!r.ok) throw new Error('relay ' + r.status);
+}
+function listen(topic, onData){
+  const es = new EventSource(RELAY + topic + '/sse');
+  es.onmessage = async e => {
+    try{
+      const m = JSON.parse(e.data);
+      if(m.event && m.event !== 'message') return;
+      const txt = m.attachment ? await (await fetch(m.attachment.url)).text() : m.message;
+      onData(JSON.parse(txt));
+    }catch(err){ console.log('bad msg', err); }
+  };
+  return es;
+}
+const printerFetch = (ip, path, opt={}) =>
+  fetch('http://' + ip + path, Object.assign({mode:'no-cors', targetAddressSpace:'local'}, opt));
+
+/* =====================================================================
+   অফিসের ফোন (রিসিভার)
+   ===================================================================== */
+if(P.get('office')){
+  const id = P.get('office'), ip = P.get('ip') || '192.168.25.140';
+  $('sub').textContent = 'অফিসের ফোন — এই পেজ খোলা রাখুন';
+  $('app').innerHTML = `
+    <div class="card big" id="startBox">
+      <div style="margin-bottom:16px">অফিসের প্রিন্টারের সাথে যুক্ত করতে<br>নিচের বাটন চাপুন</div>
+      <button class="btn go" id="go">▶ চালু করুন</button>
+      <div class="hint" style="margin-top:12px">"Allow / অনুমতি দিন" চাইলে অবশ্যই চাপবেন</div>
+    </div>
+    <div class="card" id="runBox" style="display:none">
+      <div class="big" style="padding:10px">
+        <div><span class="pill wait" id="relaySt">⏳ যুক্ত হচ্ছে...</span></div>
+        <div style="margin-top:10px"><span class="pill wait" id="prnSt">🖨️ প্রিন্টার দেখছি...</span></div>
+      </div>
+      <div class="status" style="text-align:center">📱 এই পেজ বন্ধ করবেন না, ফোন চার্জে রাখুন।<br>স্ক্রিন নিজে থেকেই জ্বলে থাকবে।</div>
+      <h2 style="margin-top:14px">কাজের তালিকা</h2>
+      <div id="log">এখনো কোনো প্রিন্ট আসেনি।</div>
+    </div>`;
+  let wake = null, printerOk = false, firstLog = true;
+  const log = t => { const l=$('log'); if(firstLog){ l.innerHTML=''; firstLog=false; } l.insertAdjacentHTML('afterbegin', `<div>${esc(now())} — ${esc(t)}</div>`); };
+  const ack = o => publish('zbr' + id + 'a', JSON.stringify(o)).catch(()=>{});
+  async function keepAwake(){ try{ if('wakeLock' in navigator) wake = await navigator.wakeLock.request('screen'); }catch(e){} }
+  document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') keepAwake(); });
+  async function checkPrinter(){
+    try{ await printerFetch(ip, '/'); printerOk = true; $('prnSt').className='pill ok'; $('prnSt').textContent='🖨️ প্রিন্টার পাওয়া গেছে ✅'; }
+    catch(e){ printerOk = false; $('prnSt').className='pill bad'; $('prnSt').textContent='🖨️ প্রিন্টার পাওয়া যাচ্ছে না ❌'; }
+    return printerOk;
+  }
+  $('go').onclick = async () => {
+    $('startBox').style.display='none'; $('runBox').style.display='block';
+    keepAwake();
+    await checkPrinter();
+    setInterval(checkPrinter, 60000);
+    const es = listen('zbr' + id, async j => {
+      if(j.t === 'ping'){ await checkPrinter(); ack({t:'pong', printer:printerOk}); return; }
+      if(j.t !== 'job') return;
+      log(`নতুন কাজ এলো: ${j.count} টা স্টিকার`);
+      ack({t:'got', id:j.id});
+      try{
+        for(let i=0;i<j.parts.length;i++){
+          await printerFetch(ip, '/pstprnt', {method:'POST', body:j.parts[i]});
+          if(i % 3 === 2) ack({t:'prog', id:j.id, done:i+1, total:j.parts.length});
+          await sleep(i < j.graphics ? 900 : 400);
+        }
+        log(`✅ ${j.count} টা স্টিকার প্রিন্টারে পাঠানো হলো`);
+        ack({t:'done', id:j.id, count:j.count});
+      }catch(e){
+        log('❌ প্রিন্টারে পাঠানো যায়নি'); ack({t:'err', id:j.id, msg:String(e)});
+      }
+    });
+    es.onopen = () => { $('relaySt').className='pill ok'; $('relaySt').textContent='🌐 বাসার সাথে যুক্ত ✅'; ack({t:'pong', printer:printerOk}); };
+    es.onerror = () => { $('relaySt').className='pill bad'; $('relaySt').textContent='🌐 ইন্টারনেট নেই, আবার চেষ্টা করছি...'; };
+  };
+}
+
+/* =====================================================================
+   বাসার ফোন (সেন্ডার)
+   ===================================================================== */
+else {
+  if(!S.id){ const a=new Uint8Array(12); crypto.getRandomValues(a); S.id=[...a].map(b=>'abcdefghijkmnpqrstuvwxyz23456789'[b%32]).join(''); }
+  S.ip = S.ip || '192.168.25.140'; S.dpi = S.dpi || '203';
+  saveS();
+  $('app').innerHTML = `
+  <div class="card">
+    <h2>অফিসের ফোন</h2>
+    <span class="pill wait" id="offSt">⏳ খোঁজ নিচ্ছি...</span>
+    <button class="btn secondary small" id="pingBtn">আবার দেখুন</button>
+    <details style="margin-top:12px" id="pairBox">
+      <summary>📲 অফিসের ফোন যুক্ত করুন (QR)</summary>
+      <div class="hint">অফিসের লোক এই QR স্ক্যান করবে অথবা লিংকে চাপ দেবে, তারপর "চালু করুন" চাপবে। একবার QR প্রিন্টারের গায়ে লাগিয়ে রাখলে সবসময় ওটাই স্ক্যান করবে।</div>
+      <div class="row">
+        <div><label>প্রিন্টারের IP</label><input id="ip" inputmode="decimal"></div>
+        <div><label>DPI</label><select id="dpi"><option>203</option><option>300</option><option>600</option></select></div>
+      </div>
+      <div id="qr"></div>
+      <input id="link" readonly onclick="this.select()">
+      <a class="btn secondary" id="waBtn" target="_blank" style="text-align:center;text-decoration:none">WhatsApp-এ লিংক পাঠান</a>
+      <button class="btn secondary" id="qrPrint">QR স্টিকার প্রিন্ট করুন (অফিসে থাকলে)</button>
+    </details>
+  </div>
+
+  <div class="card">
+    <h2>১. স্টিকারের ফাইল</h2>
+    <input type="file" id="file" accept=".pdf,image/*">
+    <div class="row">
+      <div><label>PDF-এর কোন পেজ</label><select id="pageSel"><option value="all">সব পেজ</option></select></div>
+      <div><label>কালো/সাদা মাত্রা</label><input type="range" id="thr" min="60" max="220" value="160"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>২. সাইজ (ইঞ্চি)</h2>
+    <div class="sizes" id="sizes">
+      <button data-w="8" data-h="6">8 × 6</button><button data-w="6" data-h="4">6 × 4</button>
+      <button data-w="4" data-h="4">4 × 4</button><button data-w="c">অন্য</button>
+    </div>
+    <div class="row">
+      <div><label>প্রস্থ</label><input id="w" type="number" step="0.1" value="6"></div>
+      <div><label>উচ্চতা</label><input id="h" type="number" step="0.1" value="4"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>৩. CTN নম্বর ও সেট</h2>
+    <table id="batch"><tr><td class="hint">CTN থেকে</td><td class="hint">পর্যন্ত</td><td class="hint">সেট / তথ্য</td><td></td></tr></table>
+    <button class="btn secondary small" id="addRow">+ আরেকটা সারি</button>
+    <div class="row">
+      <div><label>মোট CTN</label><input id="total" type="number" placeholder="নিজে বের করবে"></div>
+      <div><label>প্রতি CTN-এ কপি</label><input id="copies" type="number" value="1" min="1"></div>
+    </div>
+    <label>লেখা কোথায়</label>
+    <select id="pos"><option value="bottom">নিচে</option><option value="top">উপরে</option><option value="none">লেখা লাগবে না</option></select>
+    <div class="row">
+      <div><label>লাইন ১</label><input id="l1" value="CTN NO: {n} OF {total}"></div>
+      <div><label>লাইন ২</label><input id="l2" value="{set}"></div>
+    </div>
+    <label>লেখার সাইজ</label>
+    <select id="fs"><option value="0.25">ছোট</option><option value="0.35" selected>মাঝারি</option><option value="0.5">বড়</option></select>
+    <div class="hint">{n} = CTN নম্বর, {total} = মোট, {set} = সেটের ঘর। লেখা ইংরেজিতে দিন।</div>
+  </div>
+
+  <div class="card">
+    <h2>৪. প্রিভিউ ও প্রিন্ট</h2>
+    <canvas id="preview" width="10" height="10"></canvas>
+    <div class="status" id="status">প্রথমে ফাইল দিন।</div>
+    <div id="confirmBox" style="display:none">
+      <div class="status" id="confirmTxt"></div>
+      <div class="row"><button class="btn primary" id="yesBtn">✅ হ্যাঁ, প্রিন্ট</button><button class="btn secondary" id="noBtn">বাতিল</button></div>
+    </div>
+    <button class="btn primary" id="printBtn">🖨️ অফিসে প্রিন্ট পাঠান</button>
+  </div>`;
+
+  let pdfDoc=null, imgSrc=null, lastSeen=0, waitJob=null;
+  const status = t => $('status').textContent = t;
+  const topic = 'zbr' + S.id;
+
+  /* ---- pairing ---- */
+  function officeLink(){ return location.origin + location.pathname + '?office=' + S.id + '&ip=' + encodeURIComponent(S.ip); }
+  function drawQR(){
+    const url = officeLink(); $('link').value = url;
+    $('waBtn').href = 'https://wa.me/?text=' + encodeURIComponent('প্রিন্টের জন্য এই লিংক খুলে "চালু করুন" চাপুন:\n' + url);
+    $('qr').innerHTML=''; try{ new QRCode($('qr'), {text:url, width:220, height:220}); }catch(e){ $('qr').textContent='QR তৈরি হয়নি, লিংকটা ব্যবহার করুন'; }
+  }
+  $('ip').value = S.ip; $('dpi').value = S.dpi;
+  $('ip').oninput = () => { S.ip = $('ip').value.trim(); saveS(); drawQR(); };
+  $('dpi').onchange = () => { S.dpi = $('dpi').value; saveS(); refresh(); };
+  drawQR();
+  $('qrPrint').onclick = async () => {
+    const d = parseInt(S.dpi), W = 4*d;
+    const zpl = `^XA^PW${W}^LL${W}^CI28^FO${Math.round(W*0.2)},${Math.round(d*0.25)}^BQN,2,${d>=300?8:6}^FDQA,${officeLink()}^FS` +
+      `^FO0,${Math.round(W*0.8)}^A0N,${Math.round(d*0.22)},${Math.round(d*0.22)}^FB${W},1,0,C^FDSCAN TO START PRINT^FS^XZ`;
+    try{ await printerFetch(S.ip, '/pstprnt', {method:'POST', body:zpl}); status('✅ QR স্টিকার পাঠানো হয়েছে (4×4)। প্রিন্টারের গায়ে লাগিয়ে রাখুন।'); }
+    catch(e){ status('❌ প্রিন্টারে পৌঁছানো যায়নি। এই বাটন শুধু অফিসের Wi-Fi-তে কাজ করে।'); }
+  };
+
+  /* ---- office status / acks ---- */
+  function setOff(cls, txt){ $('offSt').className = 'pill ' + cls; $('offSt').textContent = txt; }
+  const ackES = listen(topic + 'a', j => {
+    if(j.t === 'pong'){ lastSeen = Date.now(); setOff(j.printer ? 'ok' : 'bad', j.printer ? '✅ অফিসের ফোন চালু, প্রিন্টার রেডি' : '⚠️ অফিসের ফোন চালু, কিন্তু প্রিন্টার পাচ্ছে না'); }
+    if(!waitJob || j.id !== waitJob) return;
+    if(j.t === 'got') status('📱 অফিসের ফোন কাজ পেয়েছে, প্রিন্টারে পাঠাচ্ছে...');
+    if(j.t === 'prog') status(`⏳ পাঠানো হচ্ছে... ${j.done} / ${j.total}`);
+    if(j.t === 'done'){ status(`✅ ${j.count} টা স্টিকার প্রিন্টারে চলে গেছে।`); waitJob = null; }
+    if(j.t === 'err'){ status('❌ অফিসের ফোন প্রিন্টারে পাঠাতে পারেনি।\n' + j.msg); waitJob = null; }
+  });
+  async function ping(){
+    setOff('wait', '⏳ খোঁজ নিচ্ছি...');
+    try{ await publish(topic, JSON.stringify({t:'ping'})); }catch(e){ setOff('bad', '❌ ইন্টারনেট সমস্যা'); return; }
+    setTimeout(() => { if(Date.now() - lastSeen > 15000) setOff('bad', '❌ অফিসের ফোন সাড়া দিচ্ছে না'); }, 12000);
+  }
+  ackES.onopen = ping;
+  $('pingBtn').onclick = ping;
+
+  /* ---- settings ---- */
+  const F = ['w','h','pos','l1','l2','fs','thr','total','copies'];
+  F.forEach(k => { if(S[k] != null) $(k).value = S[k]; });
+  function saveForm(){
+    F.forEach(k => S[k] = $(k).value);
+    S.rows = [...document.querySelectorAll('#batch tr.b')].map(r => [...r.querySelectorAll('input')].map(i => i.value));
+    saveS();
+  }
+  function addRow(v=['','','']){
+    const tr=document.createElement('tr'); tr.className='b';
+    tr.innerHTML=`<td><input type="number" value="${esc(v[0])}"></td><td><input type="number" value="${esc(v[1])}"></td>
+      <td><input value="${esc(v[2]||'')}" placeholder="SET A"></td><td><button class="btn secondary small">✕</button></td>`;
+    tr.querySelector('button').onclick=()=>{tr.remove();refresh();};
+    tr.querySelectorAll('input').forEach(i=>i.oninput=refresh);
+    $('batch').appendChild(tr);
+  }
+  (S.rows && S.rows.length ? S.rows : [['1','10','']]).forEach(addRow);
+  $('addRow').onclick = () => { addRow(); refresh(); };
+  const getRows = () => [...document.querySelectorAll('#batch tr.b')].map(r => { const i=r.querySelectorAll('input');
+    return {from:parseInt(i[0].value), to:parseInt(i[1].value), set:i[2].value.trim()}; }).filter(r => !isNaN(r.from) && !isNaN(r.to) && r.to >= r.from);
+
+  document.querySelectorAll('#sizes button').forEach(b => b.onclick = () => {
+    if(b.dataset.w !== 'c'){ $('w').value=b.dataset.w; $('h').value=b.dataset.h; } else $('w').focus();
+    refresh();
+  });
+  function markSize(){
+    let found=false;
+    document.querySelectorAll('#sizes button').forEach(b => { const on=b.dataset.w===$('w').value&&b.dataset.h===$('h').value; if(on)found=true; b.classList.toggle('on',on); });
+    if(!found) document.querySelector('#sizes button[data-w="c"]').classList.add('on');
+  }
+
+  /* ---- file ---- */
+  const loadScript = src => new Promise((ok,no) => { const s=document.createElement('script'); s.src=src; s.onload=ok; s.onerror=no; document.head.appendChild(s); });
+  $('file').onchange = async e => {
+    const f = e.target.files[0]; if(!f) return;
+    pdfDoc=null; imgSrc=null; status('ফাইল খুলছি...');
+    try{
+      if(f.type==='application/pdf' || /\.pdf$/i.test(f.name)){
+        if(!window.pdfjsLib){
+          await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
+          pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        }
+        pdfDoc = await pdfjsLib.getDocument({data: await f.arrayBuffer()}).promise;
+        let o='<option value="all">সব পেজ</option>'; for(let i=1;i<=pdfDoc.numPages;i++) o+=`<option value="${i}">পেজ ${i}</option>`;
+        $('pageSel').innerHTML = o;
+      } else {
+        imgSrc = await new Promise((ok,no) => { const im=new Image(); im.onload=()=>ok(im); im.onerror=no; im.src=URL.createObjectURL(f); });
+        $('pageSel').innerHTML = '<option value="1">ছবি</option>';
+      }
+      refresh();
+    }catch(err){ status('❌ ফাইল খোলা যায়নি।\n' + err); }
+  };
+  function pageList(){
+    if(imgSrc) return [1]; if(!pdfDoc) return [];
+    const v=$('pageSel').value; if(v!=='all') return [parseInt(v)];
+    const a=[]; for(let i=1;i<=Math.min(pdfDoc.numPages,20);i++) a.push(i); return a;
+  }
+
+  /* ---- layout: ZT421 = 6" head; wider labels print rotated ---- */
+  const HEAD = 6.05;
+  function layout(){
+    const dpi=parseInt(S.dpi), wi=parseFloat($('w').value), hi=parseFloat($('h').value);
+    const rotated = wi > HEAD && hi <= HEAD;
+    let W=Math.round(wi*dpi); const H=Math.round(hi*dpi);
+    if(!rotated) W=Math.ceil(W/8)*8;
+    const pos=$('pos').value, fs=Math.round(parseFloat($('fs').value)*dpi*0.5), lh=Math.round(fs*1.2);
+    const lines = pos==='none' ? 0 : [$('l1').value,$('l2').value].filter(t=>t.trim()).length;
+    const pad=Math.round(dpi*0.06), textH = lines ? lines*lh+pad*2 : 0;
+    let imgH = H - textH; if(rotated) imgH -= imgH % 8;
+    return {dpi,W,H,fs,lh,rotated,imgH, imgY: pos==='top'?textH:0, textY: pos==='top'?pad:H-textH+pad, tooBig: Math.min(wi,hi) > HEAD};
+  }
+  async function renderArea(page, L){
+    const c=document.createElement('canvas'); c.width=L.W; c.height=Math.max(8,L.imgH);
+    const ctx=c.getContext('2d'); ctx.fillStyle='#fff'; ctx.fillRect(0,0,c.width,c.height);
+    let src = imgSrc;
+    if(!src){
+      const p = await pdfDoc.getPage(page), vp = p.getViewport({scale:1});
+      const rot0 = (vp.width>vp.height) !== (c.width>c.height);
+      const s = Math.min(c.width/(rot0?vp.height:vp.width), c.height/(rot0?vp.width:vp.height));
+      const v2 = p.getViewport({scale:s});
+      src=document.createElement('canvas'); src.width=Math.ceil(v2.width); src.height=Math.ceil(v2.height);
+      const sc=src.getContext('2d'); sc.fillStyle='#fff'; sc.fillRect(0,0,src.width,src.height);
+      await p.render({canvasContext:sc, viewport:v2}).promise;
+    }
+    const sw=src.naturalWidth||src.width, sh=src.naturalHeight||src.height;
+    const rot = (sw>sh) !== (c.width>c.height) && Math.abs(sw-sh) > 10;   // দিক মিলিয়ে ঘোরাবে
+    const s=Math.min(c.width/(rot?sh:sw), c.height/(rot?sw:sh));
+    ctx.save(); ctx.translate(c.width/2,c.height/2); if(rot) ctx.rotate(Math.PI/2);
+    ctx.drawImage(src,-sw*s/2,-sh*s/2,sw*s,sh*s); ctx.restore();
+    const thr=parseInt($('thr').value), d=ctx.getImageData(0,0,c.width,c.height), px=d.data;
+    for(let i=0;i<px.length;i+=4){ const v=(0.299*px[i]+0.587*px[i+1]+0.114*px[i+2])<thr?0:255; px[i]=px[i+1]=px[i+2]=v; px[i+3]=255; }
+    ctx.putImageData(d,0,0);
+    if(!L.rotated) return c;
+    const r=document.createElement('canvas'); r.width=c.height; r.height=c.width;      // ঘড়ির কাঁটার দিকে ৯০°
+    const rc=r.getContext('2d'); rc.translate(r.width,0); rc.rotate(Math.PI/2); rc.drawImage(c,0,0);
+    return r;
+  }
+
+  /* ---- ZPL ---- */
+  function cnt(n){ let s=''; while(n>400){s+='z';n-=400;} if(n>=20){s+=String.fromCharCode(102+Math.floor(n/20)); n%=20;} if(n>0) s+=String.fromCharCode(70+n); return s; }
+  function toHex(c){
+    const bpr=c.width/8, px=c.getContext('2d').getImageData(0,0,c.width,c.height).data, HX='0123456789ABCDEF';
+    const out=[]; let prev=null;
+    for(let y=0;y<c.height;y++){
+      let hex='';
+      for(let b=0;b<bpr;b++){ let byte=0; for(let k=0;k<8;k++) if(px[(y*c.width+b*8+k)*4]<128) byte|=(0x80>>k); hex+=HX[byte>>4]+HX[byte&15]; }
+      if(hex===prev){ out.push(':'); continue; } prev=hex;
+      let body=hex, tail=''; const z=body.match(/0+$/), f=body.match(/F+$/);
+      if(z){ body=body.slice(0,-z[0].length); tail=','; } else if(f){ body=body.slice(0,-f[0].length); tail='!'; }
+      let r=''; for(let i=0;i<body.length;){ let j=i; while(j<body.length&&body[j]===body[i]) j++; r+=(j-i>1?cnt(j-i):'')+body[i]; i=j; }
+      out.push(r+tail);
+    }
+    return {data:out.join(''), total:bpr*c.height, bpr};
+  }
+  const clean = t => t.replace(/[\^~]/g,' ');
+  function jobList(){
+    const rows=getRows(), pages=pageList(), tIn=parseInt($('total').value);
+    const total = isNaN(tIn) ? Math.max(0,...rows.map(r=>r.to)) : tIn, out=[];
+    const texts = (n,set) => $('pos').value==='none' ? [] : [$('l1').value,$('l2').value].filter(t=>t.trim())
+      .map(t=>t.replace(/\{n\}/g,n).replace(/\{total\}/g,total).replace(/\{set\}/g,set).trim()).filter(Boolean);
+    if(!rows.length){ pages.forEach(p=>out.push({p,lines:[]})); return out; }
+    rows.forEach(r => { for(let n=r.from;n<=r.to;n++) pages.forEach(p=>out.push({p,lines:texts(n,r.set)})); });
+    return out;
+  }
+  function labelZpl(j,L,copies){
+    const pw = L.rotated ? L.H : L.W, ll = L.rotated ? L.W : L.H;
+    let z=`^XA^PW${pw}^LL${ll}^LH0,0^CI28`;
+    if(L.rotated){
+      z+=`^FO${L.H-L.imgY-L.imgH},0^XGR:STK${j.p}.GRF,1,1^FS`;
+      j.lines.forEach((t,i)=>{ const y=L.textY+i*L.lh; z+=`^FO${L.H-y-L.fs},0^A0R,${L.fs},${L.fs}^FB${L.W},1,0,C^FD${clean(t)}^FS`; });
+    } else {
+      z+=`^FO0,${L.imgY}^XGR:STK${j.p}.GRF,1,1^FS`;
+      j.lines.forEach((t,i)=>{ z+=`^FO0,${L.textY+i*L.lh}^A0N,${L.fs},${L.fs}^FB${L.W},1,0,C^FD${clean(t)}^FS`; });
+    }
+    return z+`^PQ${copies}^XZ`;
+  }
+  async function buildJob(){
+    const L=layout(), jobs=jobList(), copies=Math.max(1,parseInt($('copies').value)||1), parts=[];
+    for(const p of [...new Set(jobs.map(j=>j.p))]){ const g=toHex(await renderArea(p,L)); parts.push(`~DGR:STK${p}.GRF,${g.total},${g.bpr},${g.data}\n`); }
+    const graphics = parts.length, labels = jobs.map(j=>labelZpl(j,L,copies));
+    for(let i=0;i<labels.length;i+=25) parts.push(labels.slice(i,i+25).join('\n'));
+    parts.push('^XA^IDR:STK*.GRF^FS^XZ');
+    return {t:'job', id:Date.now().toString(36), parts, graphics, count:jobs.length*copies};
+  }
+
+  /* ---- preview ---- */
+  let timer=null;
+  function refresh(){ saveForm(); markSize(); clearTimeout(timer); timer=setTimeout(drawPreview,250); }
+  async function drawPreview(){
+    if(!pageList().length){ status('প্রথমে ফাইল দিন।'); return; }
+    const L=layout();
+    if(L.tooBig){ status(`❌ ${$('w').value}×${$('h').value} ইঞ্চি এই প্রিন্টারে ধরবে না (সর্বোচ্চ ৬ ইঞ্চি চওড়া)।`); return; }
+    const jobs=jobList(), cv=$('preview'), ctx=cv.getContext('2d');
+    let area = await renderArea(pageList()[0], {...L, rotated:false});
+    cv.width=L.W; cv.height=L.H; ctx.fillStyle='#fff'; ctx.fillRect(0,0,L.W,L.H); ctx.drawImage(area,0,L.imgY);
+    if(jobs[0]){ ctx.fillStyle='#000'; ctx.textAlign='center'; ctx.textBaseline='top'; ctx.font=`bold ${L.fs}px Arial,sans-serif`;
+      jobs[0].lines.forEach((t,i)=>ctx.fillText(t,L.W/2,L.textY+i*L.lh)); }
+    const copies=Math.max(1,parseInt($('copies').value)||1);
+    status(`সাইজ ${$('w').value}×${$('h').value} ইঞ্চি${L.rotated?' (প্রিন্টারে ঘুরে বের হবে)':''}  |  মোট ${jobs.length*copies} টা স্টিকার।`);
+  }
+  F.concat(['pageSel']).forEach(id => { $(id).addEventListener('input',refresh); $(id).addEventListener('change',refresh); });
+
+  /* ---- send ---- */
+  let pending=null;
+  $('printBtn').onclick = async () => {
+    if(!pageList().length){ status('❌ আগে ফাইল দিন।'); return; }
+    if(layout().tooBig){ drawPreview(); return; }
+    status('তৈরি হচ্ছে...');
+    pending = await buildJob();
+    $('confirmTxt').textContent = `মোট ${pending.count} টা স্টিকার অফিসে প্রিন্ট হবে। পাঠাবো?`;
+    $('confirmBox').style.display='block'; $('printBtn').style.display='none';
+  };
+  $('noBtn').onclick = () => { pending=null; $('confirmBox').style.display='none'; $('printBtn').style.display='block'; status('বাতিল করা হলো।'); };
+  $('yesBtn').onclick = async () => {
+    $('confirmBox').style.display='none'; $('printBtn').style.display='block';
+    const job=pending; pending=null; if(!job) return;
+    status('🌐 অফিসে পাঠাচ্ছি...');
+    try{
+      waitJob = job.id;
+      await publish(topic, JSON.stringify(job), true);
+      status('📨 পাঠানো হয়েছে, অফিসের ফোনের উত্তরের অপেক্ষা...');
+      setTimeout(() => { if(waitJob===job.id) status('⚠️ অফিসের ফোন এখনো সাড়া দেয়নি। পেজটা খোলা আর চালু আছে কিনা দেখুন।'); }, 25000);
+    }catch(e){ waitJob=null; status('❌ পাঠানো যায়নি (ইন্টারনেট?)\n' + e); }
+  };
+  refresh();
+}
+}
+</script>
+</body>
+</html>
