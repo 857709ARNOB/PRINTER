@@ -74,6 +74,12 @@ const RELAY = 'https://ntfy.sh/';
 const PJ = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/';
 const PDFOPT = {cMapUrl: PJ + 'cmaps/', cMapPacked: true, standardFontDataUrl: PJ + 'standard_fonts/'};
 const LS = 'zebraRemote_v3';
+/* অফিসের প্রিন্টার — স্থায়ীভাবে বসানো। অ্যাপ থেকে বদলালে সেটাই সেভ থাকবে, "ডিফল্ট তালিকা" চাপলে আবার এটায় ফিরবে */
+const DEFAULT_PRINTERS = [
+  {name:'ZEBRA-ZT421-NEW', ip:'192.168.25.140', dpi:'203', head:'6'},
+  {name:'ZEBRA-ZT421-OLD', ip:'192.168.25.101', dpi:'203', head:'6'},
+  {name:'ZEBRA-ZT231-NEW', ip:'192.168.25.156', dpi:'203', head:'4'},
+];
 let S = {}; try{ S = JSON.parse(localStorage.getItem(LS)||'{}'); }catch(e){}
 const saveS = () => { try{ localStorage.setItem(LS, JSON.stringify(S)); }catch(e){} };
 const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -106,7 +112,7 @@ const printerFetch = (ip, path, opt={}) =>
 if(P.get('office')){
   const id = P.get('office'), OLS = 'zebraOffice_' + id;
   let printers = []; try{ printers = JSON.parse(localStorage.getItem(OLS)||'[]'); }catch(e){}
-  if(!printers.length && P.get('ip')) printers = [{name:'প্রিন্টার', ip:P.get('ip')}];
+  if(!printers.length) printers = DEFAULT_PRINTERS.map(p => ({name:p.name, ip:p.ip}));
   $('sub').textContent = 'অফিসের ফোন — এই পেজ খোলা রাখুন';
   $('app').innerHTML = `
     <div class="card big" id="startBox">
@@ -187,7 +193,7 @@ if(P.get('office')){
    ===================================================================== */
 else {
   if(!S.id){ const a=new Uint8Array(12); crypto.getRandomValues(a); S.id=[...a].map(b=>'abcdefghijkmnpqrstuvwxyz23456789'[b%32]).join(''); }
-  if(!S.printers || !S.printers.length) S.printers = [{name:'ZT421', ip:S.ip||'192.168.25.140', dpi:'203', head:'6'}];
+  if(!S.printers || !S.printers.length || (S.printers.length===1 && S.printers[0].name==='ZT421')) S.printers = DEFAULT_PRINTERS.map(p => ({...p}));
   S.sel = Math.min(S.sel||0, S.printers.length-1); saveS();
   $('app').innerHTML = `
   <div class="card">
@@ -200,6 +206,7 @@ else {
       <div class="hint">নাম আর IP দিয়ে "সেভ করুন" চাপুন। তালিকা এই ফোনে সেভ থাকবে আর নিজে থেকে অফিসের ফোনে চলে যাবে।</div>
       <div id="prnEdit"></div>
       <button class="btn secondary small" id="prnAdd">+ আরেকটা প্রিন্টার</button>
+      <button class="btn secondary small" id="prnReset">↺ ডিফল্ট তালিকা</button>
       <button class="btn primary" id="prnSave">💾 সেভ করুন</button>
     </details>
     <details>
@@ -370,6 +377,7 @@ else {
     drawEdit(); drawStatus(); refresh(); ping();
     $('adminBox').open = false;
   };
+  $('prnReset').onclick = () => { S.printers = DEFAULT_PRINTERS.map(p => ({...p})); drawEdit(); status('ডিফল্ট ৩টা প্রিন্টার বসানো হলো। "সেভ করুন" চাপুন।'); };
   $('prnSel').onchange = () => { S.sel = parseInt($('prnSel').value); saveS(); refresh(); };
   drawEdit(); drawStatus();
   $('qrPrint').onclick = async () => {
